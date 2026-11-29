@@ -2,11 +2,16 @@ configfile: "config/config.yaml"
 
 OUT = config["output_dir"]
 
+
+# --- Cel całego potoku ---
+
 rule all:
     input:
-        f"{OUT}/02_blast/blast_raw.tsv"
+        f"{OUT}/04_vcf/final.vcf"
+
 
 # --- Etap 1: ekstrakcja danych z pliku DArT ---
+
 rule extract_probes:
     input:
         csv = config["dart_csv"]
@@ -16,8 +21,12 @@ rule extract_probes:
         first = config["dart_data_start_row"]
     shell:
         """
-        awk -F',' 'NR>={params.first} && (NR-{params.first})%2==0 {{ print ">"$1; print $2 }}' {input.csv} > {output}
+        mkdir -p {OUT}/01_extract
+        awk -F',' 'NR>={params.first} && (NR-{params.first})%2==0
+        {{ print ">"$1; print $2 }}' \
+        {input.csv} > {output}
         """
+
 
 rule extract_snp_info:
     input:
@@ -29,10 +38,16 @@ rule extract_snp_info:
         col = config["dart_snp_col"]
     shell:
         """
-        awk -F',' -v OFS='\\t' 'NR>={params.first} && (NR-{params.first})%2==0 {{ print $1 }}' {input.csv} > {output}
+        mkdir -p {OUT}/01_extract
+        awk -F',' -v OFS='\\t' -v col={params.col} '
+        NR>={params.first} && (NR-{params.first})%2==0
+        {{ print $1, $col }}' \
+        {input.csv} > {output}
         """
 
+
 # --- Etap 2: mapowanie BLAST ---
+
 rule makeblastdb:
     input:
         fasta = config["genome_fasta"]
@@ -45,7 +60,12 @@ rule makeblastdb:
     log:
         "logs/makeblastdb.log"
     shell:
-        "makeblastdb -in {input.fasta} -dbtype nucl -out {params.prefix} > {log} 2>&1"
+        """
+        mkdir -p {OUT}/02_blast/db logs
+        makeblastdb -in {input.fasta} -dbtype nucl \
+        -out {params.prefix} > {log} 2>&1
+        """
+
 
 rule blastn:
     input:
@@ -57,7 +77,7 @@ rule blastn:
         prefix = f"{OUT}/02_blast/db/genome",
         evalue = config["blast_evalue"],
         mts = config["blast_max_target_seqs"],
-        fields = "qseqid sseqid pident length mismatch gapopen qstart qend sstart send evalue"
+        fields = "qseqid sseqid pident length mismatch gapopen qstart qend sstart send evalue bitscore"
     conda:
         "envs/blast.yaml"
     threads: 4
@@ -65,12 +85,111 @@ rule blastn:
         "logs/blastn.log"
     shell:
         """
+        mkdir -p {OUT}/02_blast logs
         blastn -task blastn \
-            -db {params.prefix} \
-            -query {input.query} \
-            -out {output} \
-            -evalue {params.evalue} \
-            -max_target_seqs {params.mts} \
-            -num_threads {threads} \
-            -outfmt "6 {params.fields}" 2> {log}
+        -db {params.prefix} \
+        -query {input.query} \
+        -out {output} \
+        -evalue {params.evalue} \
+        -max_target_seqs {params.mts} \
+        -num_threads {threads} \
+        -outfmt "6 {params.fields}" 2> {log}
+        """
+
+
+# --- Etap 3: filtrowanie trafień BLAST ---
+
+rule filter_blast_hits:
+    input:
+        f"{OUT}/02_blast/blast_raw.tsv"
+    output:
+        f"{OUT}/03_filter/blast_filtered.tsv"
+    params:
+        pident = config["min_pident"],
+        length = config["min_aln_len"]
+    shell:
+        """
+        mkdir -p {OUT}/03_filter
+        awk -F'\\t' -v OFS='\\t' \
+        '$3 >= {params.pident} && $4 >= {params.length}' \
+        {input} > {output}
+        """
+
+
+# --- Etap 3: wybór najlepszego trafienia obejmującego SNP ---
+
+rule best_hit:
+    input:
+        blast = f"{OUT}/03_filter/blast_filtered.tsv",
+        snp = f"{OUT}/04_snp/dart_info_split.tsv"
+    output:
+        f"{OUT}/03_filter/blast_best.tsv"
+    shell:
+        """
+        awk -F'\\t' -v OFS='\\t' '
+        NR==FNR {{
+            snp[$1] = $2
+            next
+        }}
+        ($1 in snp) {{
+            pos = snp[$1]
+            if ($7 <= pos && pos <= $8)
+                print
+        }}' {input.snp} {input.blast} |
+        sort -k1,1 -k12,12gr |
+        awk -F'\\t' '!widziane[$1]++' > {output}
+        """
+
+
+# --- Etap 3: określenie orientacji dopasowania ---
+
+rule add_strand:
+    input:
+        f"{OUT}/03_filter/blast_best.tsv"
+    output:
+        f"{OUT}/03_filter/dart_blast_filtered.tsv"
+    shell:
+        """
+        awk -F'\\t' -v OFS='\\t' \
+        '{{ print $0, ($9 < $10 ? "+" : "-") }}' \
+        {input} > {output}
+        """
+
+
+# --- Etap 4: rozdzielenie informacji SNP ---
+
+rule split_snp_info:
+    input:
+        f"{OUT}/01_extract/dart_info_oneline.tsv"
+    output:
+        f"{OUT}/04_snp/dart_info_split.tsv"
+    shell:
+        """
+        mkdir -p {OUT}/04_snp
+        awk -F'\\t' -v OFS='\\t' '
+        {{
+            split($2, a, "[:>]")
+            print $1, a[1], a[2], a[3]
+        }}' {input} > {output}
+        """
+
+
+# --- Etap 4: połączenie informacji BLAST i SNP ---
+
+rule join_blast_snp_info:
+    input:
+        snp = f"{OUT}/04_snp/dart_info_split.tsv",
+        blast = f"{OUT}/03_filter/dart_blast_filtered.tsv"
+    output:
+        f"{OUT}/04_snp/dart_blast_with_snp.tsv"
+    shell:
+        """
+        awk -F'\\t' -v OFS='\\t' '
+        NR==FNR {{
+            info[$1] = $2 OFS $3 OFS $4
+            next
+        }}
+        {{
+            print $0, ($1 in info ? info[$1] : OFS OFS)
+        }}' {input.snp} {input.blast} > {output}
         """
