@@ -193,3 +193,35 @@ rule join_blast_snp_info:
             print $0, ($1 in info ? info[$1] : OFS OFS)
         }}' {input.snp} {input.blast} > {output}
         """
+
+
+# --- Etap 5: wyznaczenie pozycji SNP w genomie ---
+
+rule calculate_genomic_snp:
+    input:
+        f"{OUT}/04_snp/dart_blast_with_snp.tsv"
+    output:
+        f"{OUT}/05_position/dart_blast_with_genomic_snp.tsv"
+    shell:
+        """
+        mkdir -p {OUT}/05_position
+        awk -F'\\t' -v OFS='\\t' '
+        {{
+            qstart = $7
+            qend = $8
+            sstart = $9
+            strand = $13
+            snp = $14
+
+            if (snp < qstart || snp > qend)
+                gpos = "NA"
+            else if (strand == "+")
+                gpos = sstart + (snp - qstart)
+            else if (strand == "-")
+                gpos = sstart - (snp - qstart)
+            else
+                gpos = "NA"
+
+            print $0, gpos
+        }}' {input} > {output}
+        """
