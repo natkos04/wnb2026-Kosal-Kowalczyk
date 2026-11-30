@@ -13,6 +13,14 @@ Zestawienie liczb na kolejnych etapach i wyniki porównania progów zapisano w '
 
 
 
+#Blok 5
+W bloku 5 przygotowano powtarzalną strukturę katalogów projektu ('config/', 'data/','workflow/','workflowe/envs/','workflow/scripts/'),
+konfigurację w 'config/config.yaml',
+pliki środowisk, szkielet i reguły potoku w 'workflow/Snakefile'.
+Przeprowadzono weryfikację działania potoku w trybie próbnym ('snakemake -n -p, obejującą 17 reguł i wygenerowano graf reguł ('snakemake --rulegraph | dot -Tpng > reguly.png')
+W zakładce Issues na GitHub podział dalszych prac i reguł potoku prowadzony jest w zgłoszeniach (W tym Issue #20: "walidacja i raport z liczbami na każdym etapie".
+Jako wybrane rozszerzenie z 'projekt_zaliczeniowy.pdf' ujęto walidację i raportowanie liczb na poszczególnych etapach potoku.
+Zmiany z tego etapu wprowadzono poprzez gałęzie robocze. Pull Requesty, recenzję i scalanie do gałęzi 'main'.
 
 W bloku 1 przygotowane zostało środowisko pracy, powłoka systemu linux, Git i GitHub oraz wszystkie elementy niezbędne do realizaci kolejnych bloków.
 
