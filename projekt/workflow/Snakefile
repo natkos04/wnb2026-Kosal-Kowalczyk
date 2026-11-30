@@ -8,6 +8,9 @@ OUT = config["output_dir"]
 rule all:
     input:
         f"{OUT}/04_vcf/final.vcf"
+	f"{OUT}/04_vcf/final.vcf.gz"
+	f"{OUT}/04_vcf/final.vcf.gz.tbi"
+	f"{OUT}/05_report/summary_report.txt"
 
 
 # --- Etap 1: ekstrakcja danych z pliku DArT ---
@@ -441,3 +444,35 @@ rule make_vcf:
             printf "\\n"
         }}' {input} > {output}
         """
+rule compress_vcf:
+	input:
+		vcf = f"{OUT}/04_vcf/final.vcf"
+	output:
+		gz = f"{OUT}/04_vcf/final.vcf.gz",
+		tbi = f"{OUT}/04_vcf/final.vcf.gz.tbi"
+	conda:
+		"envs/vcf.yaml"
+	log:
+		"logs/compress_vcf.log"
+	shell:
+		"""
+		mkdir -p logs
+		bgzip -c {input.vcf} > {output.gz} 2> {log}
+		tabix -p vcf {output.gz} >> {log} 2>&1
+		"""
+rule validate_and_report:
+	input:
+		vcf = f"{OUT}/04_vcf/final.vcf"
+	output:
+		report = f"{OUT}/05_report/summary_report.txt"
+	conda:
+		"envs/vcf.yaml"
+	log:
+		"logs/validate_and_report.log"
+	shell:
+		"""
+		mkdir -p {OUT}/05_report logs
+		n_var=$(grep -v '^#' {input.vcf} | wc -l
+		bcftools view -H {input.vcf} > /dev/null 2> {log} && status="OK" || status="BLAD"
+		printf "Liczba wariantow w VCF: %s\nWalidacja bcftools view: %s\n" "$n_var" "$status" > {output.report}
+		"""
