@@ -7,8 +7,10 @@ OUT = config["output_dir"]
 
 rule all:
     input:
-        f"{OUT}/04_vcf/final.vcf"
-
+        f"{OUT}/04_vcf/final.vcf",
+        f"{OUT}/04_vcf/final.vcf.gz",
+        f"{OUT}/04_vcf/final.vcf.gz.tbi",
+        "raport/raport.md"
 
 # --- Etap 1: ekstrakcja danych z pliku DArT ---
 
@@ -107,14 +109,8 @@ rule filter_blast_hits:
     params:
         pident = config["min_pident"],
         length = config["min_aln_len"]
-    shell:
-        """
-        mkdir -p {OUT}/03_filter
-        awk -F'\\t' -v OFS='\\t' \
-        '$3 >= {params.pident} && $4 >= {params.length}' \
-        {input} > {output}
-        """
-
+    script:
+        "scripts/filter_blast_hits.py"
 
 # --- Etap 3: wybór najlepszego trafienia obejmującego SNP ---
 
@@ -148,13 +144,8 @@ rule add_strand:
         f"{OUT}/03_filter/blast_best.tsv"
     output:
         f"{OUT}/03_filter/dart_blast_filtered.tsv"
-    shell:
-        """
-        awk -F'\\t' -v OFS='\\t' \
-        '{{ print $0, ($9 < $10 ? "+" : "-") }}' \
-        {input} > {output}
-        """
-
+    script:
+        "scripts/add_strand.py"
 
 # --- Etap 4: rozdzielenie informacji SNP ---
 
@@ -163,16 +154,8 @@ rule split_snp_info:
         f"{OUT}/01_extract/dart_info_oneline.tsv"
     output:
         f"{OUT}/04_snp/dart_info_split.tsv"
-    shell:
-        """
-        mkdir -p {OUT}/04_snp
-        awk -F'\\t' -v OFS='\\t' '
-        {{
-            split($2, a, "[:>]")
-            print $1, a[1], a[2], a[3]
-        }}' {input} > {output}
-        """
-
+    script:
+        "scripts/split_snp_info.py"
 
 # --- Etap 4: połączenie informacji BLAST i SNP ---
 
@@ -253,30 +236,8 @@ rule reverse_complement_alleles:
         f"{OUT}/06_variants/step1_core.tsv"
     output:
         f"{OUT}/06_variants/step2_core_rc.tsv"
-    shell:
-        """
-        awk -F'\\t' -v OFS='\\t' '
-        function rc(b) {{
-            if (b == "A") return "T"
-            if (b == "T") return "A"
-            if (b == "C") return "G"
-            if (b == "G") return "C"
-            return b
-        }}
-
-        NR == 1 {{
-            print
-            next
-        }}
-
-        {{
-            if ($6 == "-") {{
-                $4 = rc($4)
-                $5 = rc($5)
-            }}
-            print
-        }}' {input} > {output}
-        """
+    script:
+        "scripts/reverse_complement_alleles.py"
 
 
 # --- Etap 7 - konwersja genotypów i utworzenie VCF ---
@@ -441,3 +402,103 @@ rule make_vcf:
             printf "\\n"
         }}' {input} > {output}
         """
+
+
+# --- Rozszerzenie 9: kompresja i indeksowanie VCF ---
+
+rule compress_vcf:
+    input:
+        f"{OUT}/04_vcf/final.vcf"
+    output:
+        vcf_gz = f"{OUT}/04_vcf/final.vcf.gz",
+        tbi = f"{OUT}/04_vcf/final.vcf.gz.tbi"
+    conda:
+        "envs/vcf.yaml"
+    log:
+        "logs/compress_vcf.log"
+    shell:
+        """
+        mkdir -p logs
+        bgzip -c {input} > {output.vcf_gz} 2> {log}
+        bcftools index -t {output.vcf_gz} 2>> {log}
+        """
+
+
+# --- Etap 8: walidacja i raport ---
+rule validate_and_report:
+    input:
+        vcf = f"{OUT}/04_vcf/final.vcf",
+        vcf_gz = f"{OUT}/04_vcf/final.vcf.gz",
+        tbi = f"{OUT}/04_vcf/final.vcf.gz.tbi",
+        core_rc = f"{OUT}/06_variants/step2_core_rc.tsv",
+        genome = config["genome_fasta"],
+        probes = f"{OUT}/01_extract/probes.fa",
+        blast_raw = f"{OUT}/02_blast/blast_raw.tsv",
+        blast_filt = f"{OUT}/03_filter/blast_filtered.tsv",
+        blast_final = f"{OUT}/03_filter/dart_blast_filtered.tsv"
+    output:
+        "raport/raport.md"
+    conda:
+        "envs/vcf.yaml"
+    log:
+        "logs/validate_and_report.log"
+    shell:
+        """
+        mkdir -p raport logs {OUT}/08_validation
+        cat << 'EOF' > {OUT}/08_validation/raport.sh       
+        set -euo pipefail
+        {{
+            echo "# Raport i walidacja potoku"
+            echo ""
+            echo "## Liczby na etapach"
+            echo "- Sondy wejściowe: $(grep -c '^>' {input.probes})"
+            echo "- Wiersze w blast_raw: $(wc -l < {input.blast_raw})"
+            echo "- Unikalne sondy z trafieniem w blast_raw: $(cut -f1 {input.blast_raw} | sort -u | wc -l)"
+            echo "- Trafienia po filtrze: $(wc -l < {input.blast_filt})"
+            echo "- Unikalne sondy po filtrze: $(cut -f1 {input.blast_filt} | sort -u | wc -l)"
+            echo "- Markery po wyborze najlepszego trafienia: $(wc -l < {input.blast_final})"
+            echo "- Nici '+': $(awk -F'\\t' '$13=="+"' {input.blast_final} | wc -l)"
+            echo "- Nici '-': $(awk -F'\\t' '$13=="-"' {input.blast_final} | wc -l)"
+            echo "- Warianty w VCF: $(grep -vc '^#' {input.vcf})"
+            echo ""
+            echo "## Walidacja VCF (punkt 15)"
+            echo "- Nagłówki ##: $(grep -c '^##' {input.vcf})"
+            unikalne_nf=$(awk -F'\\t' '!/^#/ {{ nf[NF] = 1 }} END {{ for (k in nf) printf "%s ", k }}' {input.vcf})
+            echo "- Unikalne liczby kolumn w wierszach danych: $unikalne_nf"
+            echo "- Powtórzone ID: $(grep -v '^#' {input.vcf} | cut -f3 | sort | uniq -d | wc -l)"
+            if bcftools view {input.vcf} > /dev/null 2>> {log}; then
+                echo "- bcftools view: plik poprawny formalnie"
+            else
+                echo "- bcftools view: BŁĄD"
+            fi
+            echo ""
+            echo "### bcftools stats (początek)"
+            echo '```'
+            bcftools stats {input.vcf} | head -n 25
+            echo '```'
+            echo ""
+            echo "### Spójność z genomem (REF, ALT)"
+            samtools faidx {input.genome}
+            awk -F'\\t' 'NR > 1 {{ print $1":"$2"-"$2 }}' {input.core_rc} > {OUT}/08_validation/regiony.txt
+            samtools faidx -r {OUT}/08_validation/regiony.txt {input.genome} | grep -v '^>' > {OUT}/08_validation/zasady.txt
+            tail -n +2 {input.core_rc} | cut -f1-5 > {OUT}/08_validation/step2_bez_naglowka.txt
+            paste {OUT}/08_validation/step2_bez_naglowka.txt {OUT}/08_validation/zasady.txt | awk -F'\\t' '           
+            {{
+                g = toupper($6)
+                r = toupper($4)
+                a = toupper($5)
+                if (g == r) eq_ref++
+                else if (g == a) eq_alt++
+                else poza++
+            }}
+            END {{
+                n = eq_ref + eq_alt + poza
+                print "- genom = DArT REF:", eq_ref + 0
+                print "- genom = DArT ALT:", eq_alt + 0
+                print "- poza (REF, ALT):", poza + 0
+                if (n > 0) printf "- spójnych (REF lub ALT): %.1f%%\\n", 100 * (eq_ref + eq_alt) / n
+            }}'
+            }} > {output} 2> {log}
+EOF
+            bash {OUT}/08_validation/raport.sh
+            """
