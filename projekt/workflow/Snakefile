@@ -109,14 +109,8 @@ rule filter_blast_hits:
     params:
         pident = config["min_pident"],
         length = config["min_aln_len"]
-    shell:
-        """
-        mkdir -p {OUT}/03_filter
-        awk -F'\\t' -v OFS='\\t' \
-        '$3 >= {params.pident} && $4 >= {params.length}' \
-        {input} > {output}
-        """
-
+    script:
+        "scripts/filter_blast_hits.py"
 
 # --- Etap 3: wybór najlepszego trafienia obejmującego SNP ---
 
@@ -150,13 +144,8 @@ rule add_strand:
         f"{OUT}/03_filter/blast_best.tsv"
     output:
         f"{OUT}/03_filter/dart_blast_filtered.tsv"
-    shell:
-        """
-        awk -F'\\t' -v OFS='\\t' \
-        '{{ print $0, ($9 < $10 ? "+" : "-") }}' \
-        {input} > {output}
-        """
-
+    script:
+        "scripts/add_strand.py"
 
 # --- Etap 4: rozdzielenie informacji SNP ---
 
@@ -165,16 +154,8 @@ rule split_snp_info:
         f"{OUT}/01_extract/dart_info_oneline.tsv"
     output:
         f"{OUT}/04_snp/dart_info_split.tsv"
-    shell:
-        """
-        mkdir -p {OUT}/04_snp
-        awk -F'\\t' -v OFS='\\t' '
-        {{
-            split($2, a, "[:>]")
-            print $1, a[1], a[2], a[3]
-        }}' {input} > {output}
-        """
-
+    script:
+        "scripts/split_snp_info.py"
 
 # --- Etap 4: połączenie informacji BLAST i SNP ---
 
@@ -255,30 +236,8 @@ rule reverse_complement_alleles:
         f"{OUT}/06_variants/step1_core.tsv"
     output:
         f"{OUT}/06_variants/step2_core_rc.tsv"
-    shell:
-        """
-        awk -F'\\t' -v OFS='\\t' '
-        function rc(b) {{
-            if (b == "A") return "T"
-            if (b == "T") return "A"
-            if (b == "C") return "G"
-            if (b == "G") return "C"
-            return b
-        }}
-
-        NR == 1 {{
-            print
-            next
-        }}
-
-        {{
-            if ($6 == "-") {{
-                $4 = rc($4)
-                $5 = rc($5)
-            }}
-            print
-        }}' {input} > {output}
-        """
+    script:
+        "scripts/reverse_complement_alleles.py"
 
 
 # --- Etap 7 - konwersja genotypów i utworzenie VCF ---
