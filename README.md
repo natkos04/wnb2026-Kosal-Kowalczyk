@@ -42,7 +42,7 @@ Potok przenosi logikę analiz z bloków 3 i 4 do struktury reguł Snakemake z pa
    snakemake --use-conda -c 4
    ```
    *(W zależności od konfiguracji środowiska Snakemake dopuszczalne jest także wywołanie 'snakemake-use-conda -c 4'.)*
-4. **Przybliżony czas wykonania:** 'UZUPEŁNIĆ'!
+4. **Przybliżony czas wykonania:** '0m7.897s'
 
 ## 4. Schemat potoku
 Potok składa się z reguł realizujących kolejne etapy analizy:
